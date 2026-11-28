@@ -1,10 +1,14 @@
 # expo-text-selectable
 
-Read-only text with native selection handles on iOS. Inline spans share a single selection range, so a copy operation can cross formatting boundaries. Android uses React Native's selectable text by default and switches to a native view when menu items or selection events are requested.
+Read-only text with native selection handles and menus on iOS and Android. Inline spans share a single selection range, so you can copy across formatting boundaries. Both platforms support system menu actions and custom actions. On Android, basic selection uses React Native's selectable text. The module uses its native Android view when you request menu items or selection events.
 
-| iOS system menu | iOS custom actions with system Copy |
-| --- | --- |
-| <img src="docs/ios-system-menu.gif" width="280" alt="Dragging from the first word to the full sentence in plain and styled text, then expanding the iOS system menu"> | <img src="docs/ios-custom-menu.gif" width="280" alt="Dragging from the first word to the full sentence in plain and styled text, then expanding custom actions with system Copy"> |
+### iOS system menu
+
+<img src="docs/ios-system-menu.gif" width="280" alt="Dragging from the first word to the full sentence in plain and styled text, then expanding the iOS system menu">
+
+### iOS custom actions with system Copy
+
+<img src="docs/ios-custom-menu.gif" width="280" alt="Dragging from the first word to the full sentence in plain and styled text, then expanding custom actions with system Copy">
 
 ## Installation
 
