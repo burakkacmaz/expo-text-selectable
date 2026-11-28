@@ -1,0 +1,23 @@
+apply plugin: 'com.android.library'
+
+def coreProject = project(':expo-modules-core')
+// Expo SDK 52 supplies a Gradle script in place of the Expo Modules plugin.
+if (!new File(coreProject.projectDir.parentFile, 'expo-module-gradle-plugin').isDirectory()) {
+  apply from: new File(coreProject.projectDir, 'ExpoModulesCorePlugin.gradle')
+  applyKotlinExpoModulesCorePlugin()
+  useCoreDependencies()
+  useDefaultAndroidSdkVersions()
+} else {
+  apply plugin: 'expo-module-gradle-plugin'
+}
+
+group = "expo.modules.textselectable"
+version = new groovy.json.JsonSlurper().parse(file("../package.json")).version
+
+android {
+  namespace 'expo.modules.textselectable'
+  defaultConfig {
+    versionCode 1
+    versionName project.version.toString()
+  }
+}

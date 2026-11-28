@@ -1,7 +1,8 @@
 import React, { Children, Fragment, isValidElement } from "react";
-import { requireNativeView, requireOptionalNativeModule } from "expo";
+import { loadNativeText } from "./nativeView";
 import {
   Platform,
+  processColor,
   StyleSheet,
   Text,
   View,
@@ -22,17 +23,50 @@ export interface SelectableTextSpanProps {
 
 type SelectableTextStyle = ViewStyle & InlineStyle & Pick<TextStyle, "lineHeight" | "textAlign" | "writingDirection">;
 
+export type SelectableTextSystemAction =
+  | "copy" | "share" | "look-up" | "translate" | "search-web"
+  | "select-all" | "read-aloud";
+
+const systemActions = new Set<string>([
+  "copy", "share", "look-up", "translate", "search-web", "select-all", "read-aloud",
+]);
+
+export type SelectableTextMenuItem = string | {
+  action: string;
+  title?: string;
+  system?: boolean;
+  minLength?: number;
+  maxLength?: number;
+};
+
+export type SelectableTextSelection = {
+  text: string;
+  start: number;
+  end: number;
+  length: number;
+};
+
+export type SelectableTextMenuEvent = SelectableTextSelection & { action: string };
+
 export type SelectableTextProps = Pick<
   TextProps,
   "accessibilityLabel" | "allowFontScaling" | "ellipsizeMode" | "maxFontSizeMultiplier" | "numberOfLines" | "testID"
 > & {
   children?: React.ReactNode;
   style?: StyleProp<SelectableTextStyle>;
+  preserveSystemMenu?: boolean;
+  menuItems?: readonly SelectableTextMenuItem[];
+  onSelectionChange?: (selection: SelectableTextSelection) => void;
+  onMenuItemPress?: (event: SelectableTextMenuEvent) => void;
 };
 
 type Run = InlineStyle & { text: string };
 
 type NativeProps = ViewProps & {
+  preserveSystemMenu?: boolean;
+  menuItems?: Exclude<SelectableTextMenuItem, string>[];
+  onSelectionChange?: (event: { nativeEvent: SelectableTextSelection }) => void;
+  onMenuItemPress?: (event: { nativeEvent: SelectableTextMenuEvent }) => void;
   content: {
     runs: (Omit<Run, "fontWeight"> & { fontWeight?: string })[];
     fontSize?: number;
@@ -45,10 +79,17 @@ type NativeProps = ViewProps & {
   };
 };
 
-const moduleName = "ExpoTextSelectable";
-const NativeText = Platform.OS === "ios" && requireOptionalNativeModule(moduleName)
-  ? requireNativeView<NativeProps>(moduleName)
-  : null;
+const NativeText = loadNativeText<NativeProps>();
+
+function normalizeMenuItem(item: SelectableTextMenuItem) {
+  return typeof item === "string" ? { action: item, system: systemActions.has(item) } : item;
+}
+
+function nativeColor(color: TextStyle["color"]): TextStyle["color"] {
+  if (Platform.OS !== "android") return color;
+  const processed = processColor(color);
+  return typeof processed === "number" ? processed : undefined;
+}
 
 function Span({ children, style }: SelectableTextSpanProps) {
   return <Text style={style}>{children}</Text>;
@@ -85,6 +126,10 @@ function SelectableTextRoot({
   maxFontSizeMultiplier,
   numberOfLines,
   ellipsizeMode = "tail",
+  preserveSystemMenu,
+  menuItems,
+  onSelectionChange,
+  onMenuItemPress,
 }: SelectableTextProps) {
   const { fontScale } = useWindowDimensions();
   const textProps = { allowFontScaling, maxFontSizeMultiplier, numberOfLines, ellipsizeMode };
@@ -99,7 +144,8 @@ function SelectableTextRoot({
     writingDirection,
     ...layoutStyle
   } = StyleSheet.flatten(style) ?? {};
-  const runs = NativeText
+  const needsNativeSelection = Platform.OS === "ios" || menuItems !== undefined || onSelectionChange !== undefined;
+  const runs = NativeText && needsNativeSelection
     ? collectRuns(children, { fontFamily, fontSize, fontWeight, letterSpacing, color })
     : null;
 
@@ -124,7 +170,7 @@ function SelectableTextRoot({
           {...textProps}
           accessible={false}
           accessibilityElementsHidden
-          style={{ fontSize, fontFamily, fontWeight, letterSpacing, lineHeight, textAlign, writingDirection, color: "transparent" }}
+          style={{ fontSize, fontFamily, fontWeight, letterSpacing, lineHeight, textAlign, writingDirection, color: "transparent", opacity: Platform.OS === "android" ? 0 : undefined }}
         >
           {runs.map(({ text, color: _color, ...runStyle }) => {
             const start = offset;
@@ -135,16 +181,21 @@ function SelectableTextRoot({
         <NativeText
           style={StyleSheet.absoluteFill}
           accessibilityLabel={accessibilityLabel}
+          preserveSystemMenu={preserveSystemMenu}
+          menuItems={menuItems?.map(normalizeMenuItem)}
+          onSelectionChange={onSelectionChange && ((event) => onSelectionChange(event.nativeEvent))}
+          onMenuItemPress={onMenuItemPress && ((event) => onMenuItemPress(event.nativeEvent))}
           content={{
             runs: runs.map((run) => ({
               ...run,
+              color: nativeColor(run.color),
               fontWeight: run.fontWeight === undefined ? undefined : String(run.fontWeight),
               fontSize: run.fontSize === undefined ? undefined : run.fontSize * scale,
               letterSpacing: run.letterSpacing === undefined ? undefined : run.letterSpacing * scale,
             })),
             fontSize: fontSize * scale,
             lineHeight: lineHeight === undefined ? undefined : lineHeight * scale,
-            color,
+            color: nativeColor(color),
             alignment: textAlign,
             writingDirection,
             numberOfLines: numberOfLines ?? 0,

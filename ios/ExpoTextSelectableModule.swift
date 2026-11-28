@@ -24,7 +24,20 @@ struct SelectableTextContent: Record {
   @Field var ellipsizeMode: String = "tail"
 }
 
+struct SelectableTextMenuItem: Record {
+  @Field var action: String = ""
+  @Field var title: String? = nil
+  @Field var system: Bool = false
+  @Field var minLength: Int? = nil
+  @Field var maxLength: Int? = nil
+}
+
 final class ExpoTextSelectableView: ExpoView, UITextViewDelegate, UIGestureRecognizerDelegate {
+  let onSelectionChange = EventDispatcher()
+  let onMenuItemPress = EventDispatcher()
+  var preserveSystemMenu = false
+  var menuItems: [SelectableTextMenuItem]?
+  private var previousSelection: NSRange?
   private let textView = UITextView(usingTextLayoutManager: false)
   private lazy var outsideTap = UITapGestureRecognizer(target: self, action: #selector(clearSelection))
 
@@ -47,6 +60,132 @@ final class ExpoTextSelectableView: ExpoView, UITextViewDelegate, UIGestureRecog
 
   func textViewDidChangeSelection(_ textView: UITextView) {
     updateOutsideTap()
+    let range = textView.selectedRange
+    let selection = selectionPayload(range)
+    let activeRange = selection["length"] as? Int == 0 ? nil : range
+    guard activeRange != previousSelection else { return }
+    previousSelection = activeRange
+    onSelectionChange(selection)
+  }
+
+  private func selectionPayload(_ range: NSRange) -> [String: Any] {
+    let content = (textView.text ?? "") as NSString
+    guard range.location != NSNotFound, range.location <= content.length,
+          range.length <= content.length - range.location else {
+      return ["text": "", "start": 0, "end": 0, "length": 0]
+    }
+    let selected = content.substring(with: range)
+    return ["text": selected, "start": range.location, "end": NSMaxRange(range), "length": selected.count]
+  }
+
+  func textView(_ textView: UITextView, editMenuForTextIn range: NSRange,
+                suggestedActions: [UIMenuElement]) -> UIMenu? {
+    guard let menuItems, range.length > 0 else { return nil }
+    let selection = selectionPayload(range)
+    let length = selection["length"] as? Int ?? 0
+    let eligibleItems = menuItems.filter {
+      !$0.action.isEmpty && length >= max(1, $0.minLength ?? 1) && length <= ($0.maxLength ?? Int.max)
+    }
+    let requestedSystemActions = Set(eligibleItems.filter(\.system).map(\.action))
+    var matchedActions = Set<String>()
+    let systemMenu = preserveSystemMenu ? suggestedActions : suggestedActions.compactMap {
+      filterSystemElement($0, requested: requestedSystemActions, matched: &matchedActions)
+    }
+    let actions: [UIAction] = eligibleItems.compactMap { item in
+      if item.system {
+        guard !preserveSystemMenu, !matchedActions.contains(item.action),
+              item.action == "copy" || item.action == "share" else { return nil }
+      }
+      let title = item.title ?? item.action.replacingOccurrences(of: "-", with: " ").capitalized
+      let icon = item.system ? UIImage(systemName: item.action == "copy" ? "doc.on.doc" : "square.and.arrow.up") : nil
+      return UIAction(title: title, image: icon) { [weak self] _ in
+        guard let self, let text = selection["text"] as? String else { return }
+        switch item.action {
+        case "copy":
+          UIPasteboard.general.string = text
+        case "share":
+          if let presenter = self.appContext?.utilities?.currentViewController() {
+            let sheet = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+            sheet.popoverPresentationController?.sourceView = self.textView
+            sheet.popoverPresentationController?.sourceRect = self.textView.bounds
+            presenter.present(sheet, animated: true)
+          }
+        default:
+          break
+        }
+        var event = selection
+        event["action"] = item.action
+        self.onMenuItemPress(event)
+      }
+    }
+    if preserveSystemMenu && actions.isEmpty { return nil }
+    let customSection = UIMenu(options: .displayInline, children: actions)
+    return UIMenu(children: actions.isEmpty ? systemMenu : systemMenu + [customSection])
+  }
+
+  private func filterSystemElement(
+    _ element: UIMenuElement, requested: Set<String>, matched: inout Set<String>
+  ) -> UIMenuElement? {
+    if let action = systemAction(for: element), requested.contains(action),
+       !(element is UIMenu && action == "look-up") {
+      matched.insert(action)
+      return element
+    }
+    guard let menu = element as? UIMenu else { return nil }
+    let children = menu.children.compactMap {
+      filterSystemElement($0, requested: requested, matched: &matched)
+    }
+    if children.isEmpty, menu.identifier == .lookup, menu.children.count == 1,
+       requested.contains("look-up"), let child = menu.children.first, systemAction(for: child) == nil {
+      matched.insert("look-up")
+      return menu
+    }
+    return children.isEmpty ? nil : menu.replacingChildren(children)
+  }
+
+  private func systemAction(for element: UIMenuElement) -> String? {
+    let identifier: String
+    switch element {
+    case let command as UICommand:
+      let selector = NSStringFromSelector(command.action)
+      switch selector {
+      case "copy:": return "copy"
+      case "selectAll:": return "select-all"
+      default: identifier = selector
+      }
+    case let action as UIAction:
+      identifier = action.identifier.rawValue
+    case let menu as UIMenu:
+      switch menu.identifier {
+      case .lookup: return "look-up"
+      case .share: return "share"
+      case .speech: return "read-aloud"
+      default: return nil
+      }
+    default:
+      return nil
+    }
+    // UIKit exposes selectors and action identifiers, but some text services use OS-specific names.
+    let name = identifier.lowercased().filter { $0.isLetter }
+    if name.contains("translate") || name.contains("translation") { return "translate" }
+    if name.contains("lookup") || name.contains("define") { return "look-up" }
+    if name.contains("searchweb") || name.contains("websearch") { return "search-web" }
+    if name.contains("selectall") { return "select-all" }
+    if name.contains("readaloud") || name.contains("speak") { return "read-aloud" }
+    if name.hasSuffix("copy") || name.hasSuffix("copytext") { return "copy" }
+    if name.contains("share") { return "share" }
+
+    // Some services expose a generated action identifier. Use their English labels when available.
+    switch element.title.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".… ")) {
+    case "copy": return "copy"
+    case "share": return "share"
+    case "look up": return "look-up"
+    case "translate": return "translate"
+    case "search web": return "search-web"
+    case "select all": return "select-all"
+    case "read aloud", "speak": return "read-aloud"
+    default: return nil
+    }
   }
 
   private func updateOutsideTap() {
@@ -184,6 +323,13 @@ public final class ExpoTextSelectableModule: Module {
     Name("ExpoTextSelectable")
 
     View(ExpoTextSelectableView.self) {
+      Events("onSelectionChange", "onMenuItemPress")
+      Prop("preserveSystemMenu") { (view: ExpoTextSelectableView, preserve: Bool?) in
+        view.preserveSystemMenu = preserve ?? false
+      }
+      Prop("menuItems") { (view: ExpoTextSelectableView, items: [SelectableTextMenuItem]?) in
+        view.menuItems = items
+      }
       Prop("content") { (view: ExpoTextSelectableView, content: SelectableTextContent) in
         view.setContent(content)
       }
